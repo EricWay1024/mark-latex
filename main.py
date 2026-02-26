@@ -308,19 +308,27 @@ class DynamicPdfBackground(QGraphicsItem):
         # Prevent rendering at crazy low resolutions or crashing at 0
         lod = max(1.0, lod)
 
+        # Increase resolution significantly for sharp rendering (Retina/High-DPI)
+        ZOOM_MULTIPLIER = 3.0
+        target_zoom = lod * ZOOM_MULTIPLIER
+
         # 2. If the user zoomed in/out significantly, re-render from the vector source
-        if abs(lod - self.current_zoom) > 0.2 or self.cached_pixmap is None:
-            self.current_zoom = lod
+        # Check against the multiplied zoom level
+        if abs(target_zoom - self.current_zoom) > 0.5 or self.cached_pixmap is None:
+            self.current_zoom = target_zoom
 
             # PyMuPDF reads the raw vector math and generates crisp pixels for THIS exact zoom
-            mat = fitz.Matrix(lod, lod)
+            mat = fitz.Matrix(self.current_zoom, self.current_zoom)
             pix = self.page.get_pixmap(matrix=mat)
             img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888)
             self.cached_pixmap = QPixmap.fromImage(img)
 
         # 3. Draw the crisp image, but scale it so it fits our 1:1 coordinate system perfectly
         painter.save()
-        painter.scale(1.0 / self.current_zoom, 1.0 / self.current_zoom)
+        # The pixmap is generated at (lod * ZOOM_MULTIPLIER), so we must scale down by that amount
+        # to draw it at the correct logical size in the scene.
+        scale_factor = 1.0 / self.current_zoom
+        painter.scale(scale_factor, scale_factor)
         painter.drawPixmap(0, 0, self.cached_pixmap)
         painter.restore()
 
