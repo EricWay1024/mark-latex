@@ -11,11 +11,11 @@ from PyQt6.QtWidgets import (QApplication, QMainWindow, QGraphicsView, QGraphics
                              QMessageBox, QGraphicsItem, QLabel, QDockWidget, QListWidget,
                              QWidget, QVBoxLayout, QDialog, QTextEdit, QPushButton, 
                              QDialogButtonBox, QSpinBox, QComboBox, QFormLayout, QHBoxLayout,
-                             QSlider, QTreeWidget, QTreeWidgetItem)
+                             QSlider, QTreeWidget, QTreeWidgetItem, QStyleOptionGraphicsItem)
 from PyQt6.QtGui import QPixmap, QImage, QAction, QColor, QFont, QFontDatabase, QPainterPath
-from PyQt6.QtSvgWidgets import QGraphicsSvgItem
-from PyQt6.QtSvg import QSvgRenderer
-from PyQt6.QtCore import Qt, QBuffer, QIODevice, QByteArray
+# from PyQt6.QtSvgWidgets import QGraphicsSvgItem
+# from PyQt6.QtSvg import QSvgRenderer
+from PyQt6.QtCore import Qt, QBuffer, QIODevice, QByteArray, QRectF
 
 # Use Agg backend for headless rendering
 matplotlib.use('Agg')
@@ -280,6 +280,58 @@ class LatexItem(QGraphicsPixmapItem):
                 "mark": self.mark_data
             })
         self._drag_start = None
+
+class DynamicPdfBackground(QGraphicsItem):
+    """A background item that dynamically re-renders from PDF vectors as you zoom."""
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+        self.current_zoom = 0.0
+        self.cached_pixmap = None
+
+        # Ensure it sits at the bottom layer
+        self.setZValue(-1)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+
+    def boundingRect(self):
+        # The bounding box remains strictly 1:1 with the PDF points
+        rect = self.page.rect
+        return QRectF(rect.x0, rect.y0, rect.width, rect.height)
+
+    def paint(self, painter, option, widget):
+        # 1. Figure out exactly how far the user is zoomed in right now
+        try:
+            lod = option.levelOfDetailFromTransform(painter.worldTransform())
+        except AttributeError:
+            lod = QStyleOptionGraphicsItem.levelOfDetailFromTransform(painter.worldTransform())
+
+        # Prevent rendering at crazy low resolutions or crashing at 0
+        lod = max(1.0, lod)
+
+        # Increase resolution significantly for sharp rendering (Retina/High-DPI)
+        ZOOM_MULTIPLIER = 3.0
+        target_zoom = lod * ZOOM_MULTIPLIER
+
+        # 2. If the user zoomed in/out significantly, re-render from the vector source
+        # Check against the multiplied zoom level
+        if abs(target_zoom - self.current_zoom) > 0.5 or self.cached_pixmap is None:
+            self.current_zoom = target_zoom
+
+            # PyMuPDF reads the raw vector math and generates crisp pixels for THIS exact zoom
+            mat = fitz.Matrix(self.current_zoom, self.current_zoom)
+            pix = self.page.get_pixmap(matrix=mat)
+            img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888)
+            self.cached_pixmap = QPixmap.fromImage(img)
+
+        # 3. Draw the crisp image, but scale it so it fits our 1:1 coordinate system perfectly
+        painter.save()
+        # The pixmap is generated at (lod * ZOOM_MULTIPLIER), so we must scale down by that amount
+        # to draw it at the correct logical size in the scene.
+        scale_factor = 1.0 / self.current_zoom
+        painter.scale(scale_factor, scale_factor)
+        painter.drawPixmap(0, 0, self.cached_pixmap)
+        painter.restore()
+
 
 class MarkLatexApp(QMainWindow):
     def __init__(self):
@@ -677,33 +729,15 @@ class MarkLatexApp(QMainWindow):
         if not self.doc: return
         self.scene.clear()
         
-        # Background - SVG-based rendering
+        # Background - Dynamic Vector Rendering
         page = self.doc[self.current_page_idx]
         
-        # Get SVG content from PDF page
-        svg_content = page.get_svg_image()
-        
-        # Convert SVG string to QByteArray
-        svg_data = QByteArray(svg_content.encode('utf-8'))
-        
-        # Create SVG renderer and item
-        svg_renderer = QSvgRenderer(svg_data)
-        svg_item = QGraphicsSvgItem()
-        svg_item.setSharedRenderer(svg_renderer)
-        
-        # Set position and size based on PDF page dimensions (1:1 mapping)
-        page_rect = page.rect
-        svg_item.setPos(0, 0)
-        svg_item.setScale(1.0)  # Natural scale - 1:1 with PDF coordinates
-        
-        # Configure SVG item properties
-        svg_item.setZValue(-1)
-        svg_item.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
-        
-        # Add to scene
-        self.scene.addItem(svg_item)
+        # Create Dynamic Background Item
+        bg_item = DynamicPdfBackground(page)
+        self.scene.addItem(bg_item)
         
         # Set scene rectangle to match PDF page size (natural coordinates)
+        page_rect = page.rect
         self.scene.setSceneRect(page_rect.x0, page_rect.y0, page_rect.width, page_rect.height)
         
         self.lbl_status.setText(f" Page {self.current_page_idx + 1} / {len(self.doc)} ")
