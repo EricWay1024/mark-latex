@@ -815,15 +815,13 @@ class MarkLatexApp(QMainWindow):
         return f"{base}_marked.pdf"
     
     def export_pdf_with_marks(self, pdf_path, marks, out_path):
-        content_source_doc = self.doc
-        if self.doc is None:
-            # mostly for testing purposes
-            try:
-                content_source_doc = self.get_normalized_doc(pdf_path)
-                export_doc = fitz.open()
-            except Exception as e:
-                QMessageBox.critical(self, "Error", f"Could not open source: {e}")
-                return
+
+        try:
+            content_source_doc = self.get_normalized_doc(pdf_path)
+            export_doc = fitz.open()
+        except Exception as e:
+            QMessageBox.critical(self, "Error", f"Could not open source: {e}")
+            return
 
         for p_idx in range(len(content_source_doc)):
             source_page = content_source_doc[p_idx]
